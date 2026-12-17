@@ -1,35 +1,78 @@
-# Thinking Machines File Explorer
+# AutoWiki Obsidian Plugin
 
-Obsidian plugin that interleaves files and directories in the File Explorer sort order so identifiers like Johnny Decimal IDs display in true numeric sequence.
+Unified Obsidian plugin for AutoWiki workspace customizations. Each customization is built as an independent feature module that can be toggled on or off live in **Settings → AutoWiki**.
 
-By default, Obsidian's File Explorer sorts folders into one bucket and files into another, then displays folders first. A directory of `46.01_PROJECT.md`, `46.02_linkedin-posts/`, `46.03_pilots/`, `46.04_notes.md` ends up rendered as `46.02`, `46.03`, `46.01`, `46.04` — folders first, then files, each group alphabetized. This plugin merges the two buckets into one sorted list so the rendering matches Finder, VS Code, and `ls`.
+## Included features
 
-The plugin patches the per-folder sort method on the existing File Explorer view. No alternative explorer pane, no replacement UI. Disabling the plugin restores default behavior without a restart.
+- **Interleaved File Explorer sort (`interleaved-sort`)** — Patches the native File Explorer sort so files and folders interleave in one merged list (preserving all 6 native sort modes: alphabetical ±, modified ±, created ±). Makes Johnny Decimal IDs render in true numeric order (`46.01_PROJECT.md`, `46.02_linkedin-posts/`, `46.03_pilots/`). Cleanly restores default Obsidian sorting when disabled.
 
-## Scope
+## Architecture
 
-Supported sort modes (the ones Obsidian exposes in the File Explorer header):
+```
+src/
+├── main.ts                          # Thin AutoWikiPlugin orchestrator
+├── settings-data.ts                 # Pure settings model + merge logic
+├── settings-tab.ts                  # Obsidian Settings -> AutoWiki tab
+└── features/
+    ├── types.ts                     # PluginFeature contract & FeatureId union
+    ├── manager.ts                   # Lifecycle manager (enable/disable/body CSS classes)
+    ├── index.ts                     # Central feature registry
+    └── interleaved-sort/            # First feature module
+        ├── index.ts
+        ├── comparator.ts
+        └── types.ts
+styles.css                           # Shared CSS (scope rules under body.autowiki-feature-<id>)
+scripts/
+├── deploy.mjs                       # Build-artifact copy into <vault>/.obsidian/plugins/autowiki/
+└── version-bump.mjs                 # Keeps manifest.json and versions.json in sync
+test/                                # Vitest unit tests
+```
 
-1. File name (A → Z)
-2. File name (Z → A)
-3. Modified time (new → old)
-4. Modified time (old → new)
-5. Created time (new → old)
-6. Created time (old → new)
+## Adding a new customization
 
-Out of scope for v1: replacement UI, per-folder custom ordering, pinning, drag-to-reorder, configurable sort modes beyond what Obsidian already offers, Community Plugins directory submission, cross-platform testing beyond macOS desktop.
+1. **Register the ID:** Add a string literal to `FeatureId` in `src/features/types.ts`.
+2. **Create the feature folder:** Add `src/features/<feature-name>/index.ts` implementing `PluginFeature`:
+   - `registerCommands?(ctx)`: called once on plugin load. Use `checkCallback` gated on `ctx.isEnabled(this.id)` so commands hide when toggled off.
+   - `enable(ctx)`: attach patches, DOM listeners, or workspace events (store `EventRef`s).
+   - `disable(ctx)`: cleanly undo everything `enable()` set up (detach `EventRef`s with `ctx.app.workspace.offref(ref)` and restore any patches).
+   - `renderSettings?(containerEl, ctx)`: optional feature-specific controls rendered under its toggle in **Settings → AutoWiki**.
+3. **Register it:** Instantiate the feature in `createFeatures()` in `src/features/index.ts`.
+4. **Add styles (optional):** Scope CSS selectors under `body.autowiki-feature-<id>` in `styles.css` so toggling the feature off removes its styling immediately.
+5. **Test & deploy:** Add unit tests under `test/`, run `npm test`, and deploy with `npm run deploy`.
 
-## Install (manual / sideload)
+## Development & install
 
-1. Build: `npm install && npm run build` produces `main.js`.
-2. Copy `main.js` and `manifest.json` into your vault at `<vault>/.obsidian/plugins/obsidian-plugin-file-view/`.
-3. In Obsidian, open Settings → Community plugins, disable Restricted Mode, then toggle this plugin on.
+```bash
+npm install
+npm test
+npm run build
+```
 
-## Private API caveat
+### Deploy to a local vault
 
-The File Explorer's sort surface is not part of Obsidian's documented public API. The plugin monkey-patches `FolderTreeItem.prototype.sort` on the existing File Explorer view. Any Obsidian release can rename or restructure that surface. The patch is small and easy to re-locate — if a future release breaks it, console will log `[interleaved-sort]` diagnostics on plugin load.
+Configure your target vault once in `.env.local` (gitignored):
 
-Developed against Obsidian desktop **1.12.4** on macOS.
+```bash
+cp .env.example .env.local
+# Edit .env.local to set OBSIDIAN_VAULT=/path/to/your/vault
+```
+
+Then deploy or run watch mode (which auto-copies `main.js`, `manifest.json`, and `styles.css` on every rebuild):
+
+```bash
+npm run deploy          # production build + copy to <vault>/.obsidian/plugins/autowiki/
+npm run dev             # watch mode + auto-copy on every save
+```
+
+You can also pass the vault explicitly: `node scripts/deploy.mjs --vault /path/to/vault`.
+
+In Obsidian: **Settings → Community plugins → enable AutoWiki**.
+
+## Private API caveat (`interleaved-sort`)
+
+Obsidian's File Explorer sort surface is not part of its documented public API. The `interleaved-sort` feature patches `FolderTreeItem.prototype.sort` (falling back to view-level sort methods). If a future Obsidian release changes that internal surface, run the **Interleaved sort: Diagnose File Explorer internals** command to inspect the new shape.
+
+Developed against Obsidian desktop **1.12.4+** on macOS.
 
 ## License
 
