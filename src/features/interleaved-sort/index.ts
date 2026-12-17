@@ -1,111 +1,95 @@
-import { Notice, Plugin, TAbstractFile, TFile, View, WorkspaceLeaf } from "obsidian";
+import { EventRef, Notice, WorkspaceLeaf } from "obsidian";
+import type { FeatureContext, PluginFeature } from "../types";
+import { compareItems } from "./comparator";
+import type { FileExplorerView, FileTreeItem } from "./types";
 
-type SortOrder =
-  | "alphabetical"
-  | "alphabeticalReverse"
-  | "byModifiedTime"
-  | "byModifiedTimeReverse"
-  | "byCreatedTime"
-  | "byCreatedTimeReverse";
+const LOG = "[autowiki:interleaved-sort]";
 
-interface FileTreeItem {
-  file: TAbstractFile;
-  children?: FileTreeItem[];
-  vChildren?: {
-    setChildren?: (items: FileTreeItem[]) => void;
-    _children?: FileTreeItem[];
-    children?: FileTreeItem[];
-  };
-  sort?: (...args: unknown[]) => unknown;
-}
+export class InterleavedSortFeature implements PluginFeature {
+  readonly id = "interleaved-sort" as const;
+  readonly name = "Interleaved File Explorer sort";
+  readonly description =
+    "Sorts files and folders together in one merged list so Johnny Decimal IDs display in true numeric order.";
+  readonly defaultEnabled = true;
 
-interface FileExplorerView extends View {
-  sortOrder?: SortOrder;
-  fileItems?: Record<string, FileTreeItem>;
-  requestSort?: () => void;
-  sort?: () => void;
-}
-
-const LOG = "[tm-file-explorer]";
-
-function sortKey(file: TAbstractFile): string {
-  return (file instanceof TFile ? file.basename : file.name).toLowerCase();
-}
-
-function mtime(item: FileTreeItem): number {
-  const f = item.file;
-  return f instanceof TFile ? f.stat.mtime : 0;
-}
-
-function ctime(item: FileTreeItem): number {
-  const f = item.file;
-  return f instanceof TFile ? f.stat.ctime : 0;
-}
-
-function compareItems(order: SortOrder, a: FileTreeItem, b: FileTreeItem): number {
-  switch (order) {
-    case "alphabeticalReverse":
-      return sortKey(b.file).localeCompare(sortKey(a.file), undefined, { numeric: true });
-    case "byModifiedTime":
-      return mtime(b) - mtime(a);
-    case "byModifiedTimeReverse":
-      return mtime(a) - mtime(b);
-    case "byCreatedTime":
-      return ctime(b) - ctime(a);
-    case "byCreatedTimeReverse":
-      return ctime(a) - ctime(b);
-    case "alphabetical":
-    default:
-      return sortKey(a.file).localeCompare(sortKey(b.file), undefined, { numeric: true });
-  }
-}
-
-export default class TMFileExplorerPlugin extends Plugin {
+  private ctx: FeatureContext | null = null;
+  private enabled = false;
   private restorers: Array<() => void> = [];
+  private eventRefs: EventRef[] = [];
   private patchStatus = "not attempted";
 
-  async onload() {
-    this.addCommand({
-      id: "diagnose",
-      name: "Diagnose File Explorer internals",
-      callback: () => this.diagnose(),
-    });
-    this.addCommand({
-      id: "reapply",
-      name: "Re-apply sort patch",
-      callback: () => {
-        this.unpatch();
-        this.tryPatch();
-        new Notice(`${LOG} ${this.patchStatus}`);
+  registerCommands(ctx: FeatureContext): void {
+    ctx.plugin.addCommand({
+      id: "interleaved-sort-diagnose",
+      name: "Interleaved sort: Diagnose File Explorer internals",
+      checkCallback: (checking) => {
+        if (!ctx.isEnabled(this.id)) return false;
+        if (!checking) this.diagnose();
+        return true;
       },
     });
 
-    this.app.workspace.onLayoutReady(() => this.tryPatch());
-    this.registerEvent(
-      this.app.workspace.on("layout-change", () => {
-        if (this.restorers.length === 0) this.tryPatch();
-      })
-    );
+    ctx.plugin.addCommand({
+      id: "interleaved-sort-reapply",
+      name: "Interleaved sort: Re-apply sort patch",
+      checkCallback: (checking) => {
+        if (!ctx.isEnabled(this.id)) return false;
+        if (!checking) {
+          this.unpatch();
+          this.tryPatch();
+          new Notice(`${LOG} ${this.patchStatus}`);
+        }
+        return true;
+      },
+    });
   }
 
-  onunload() {
+  enable(ctx: FeatureContext): void {
+    this.ctx = ctx;
+    this.enabled = true;
+
+    ctx.app.workspace.onLayoutReady(() => {
+      if (this.enabled) this.tryPatch();
+    });
+
+    const ref = ctx.app.workspace.on("layout-change", () => {
+      if (this.enabled && this.restorers.length === 0) {
+        this.tryPatch();
+      }
+    });
+    this.eventRefs.push(ref);
+
+    if (ctx.app.workspace.layoutReady) {
+      this.tryPatch();
+    }
+  }
+
+  disable(ctx: FeatureContext): void {
+    this.enabled = false;
+    while (this.eventRefs.length > 0) {
+      const ref = this.eventRefs.pop();
+      if (ref) ctx.app.workspace.offref(ref);
+    }
     this.unpatch();
     this.requestResort();
+    this.ctx = null;
   }
 
   private getView(): FileExplorerView | null {
-    const leaf: WorkspaceLeaf | undefined = this.app.workspace.getLeavesOfType("file-explorer")[0];
+    const app = this.ctx?.app;
+    if (!app) return null;
+    const leaf: WorkspaceLeaf | undefined = app.workspace.getLeavesOfType("file-explorer")[0];
     return (leaf?.view as unknown as FileExplorerView) ?? null;
   }
 
-  private requestResort() {
+  private requestResort(): void {
     const view = this.getView();
     if (!view) return;
     if (typeof view.requestSort === "function") view.requestSort();
     else if (typeof view.sort === "function") view.sort();
   }
 
-  private unpatch() {
+  private unpatch(): void {
     while (this.restorers.length > 0) {
       try {
         this.restorers.pop()!();
@@ -116,7 +100,7 @@ export default class TMFileExplorerPlugin extends Plugin {
     this.patchStatus = "unpatched";
   }
 
-  private tryPatch() {
+  private tryPatch(): void {
     if (this.restorers.length > 0) return;
     const view = this.getView();
     if (!view) {
@@ -152,15 +136,20 @@ export default class TMFileExplorerPlugin extends Plugin {
     });
   }
 
-  private patchFolderSort(proto: FileTreeItem, view: FileExplorerView) {
+  private patchFolderSort(proto: FileTreeItem, view: FileExplorerView): void {
     const original = proto.sort!;
     const childrenProp = this.detectChildrenProp(view.fileItems);
     proto.sort = function patchedSort(this: FileTreeItem) {
       const order = view.sortOrder ?? "alphabetical";
       const rawAny = this as unknown as Record<string, unknown>;
-      const raw = (childrenProp ? rawAny[childrenProp] : rawAny.children) as FileTreeItem[] | undefined;
+      const raw = (childrenProp ? rawAny[childrenProp] : rawAny.children) as
+        | FileTreeItem[]
+        | undefined;
       if (!Array.isArray(raw) || !this.vChildren) {
-        return (original as (...a: unknown[]) => unknown).apply(this, arguments as unknown as unknown[]);
+        return (original as (...a: unknown[]) => unknown).apply(
+          this,
+          arguments as unknown as unknown[]
+        );
       }
       const merged = raw.slice().sort((a, b) => compareItems(order, a, b));
       if (typeof this.vChildren.setChildren === "function") {
@@ -179,14 +168,19 @@ export default class TMFileExplorerPlugin extends Plugin {
     this.requestResort();
   }
 
-  private patchViewMethod(viewProto: Record<string, unknown>, name: string, view: FileExplorerView) {
+  private patchViewMethod(
+    viewProto: Record<string, unknown>,
+    name: string,
+    view: FileExplorerView
+  ): void {
     const original = viewProto[name] as (...args: unknown[]) => unknown;
-    const plugin = this;
     viewProto[name] = function patched(this: unknown, ...args: unknown[]) {
       const result = original.apply(this, args);
       if (Array.isArray(result) && result.length > 0 && (result[0] as FileTreeItem).file) {
         const order = view.sortOrder ?? "alphabetical";
-        return result.slice().sort((a, b) => compareItems(order, a as FileTreeItem, b as FileTreeItem));
+        return result
+          .slice()
+          .sort((a, b) => compareItems(order, a as FileTreeItem, b as FileTreeItem));
       }
       return result;
     } as unknown;
@@ -196,7 +190,6 @@ export default class TMFileExplorerPlugin extends Plugin {
     this.patchStatus = `patched view.${name}`;
     console.info(LOG, this.patchStatus);
     this.requestResort();
-    void plugin;
   }
 
   private detectChildrenProp(fileItems: Record<string, FileTreeItem> | undefined): string | null {
@@ -211,7 +204,7 @@ export default class TMFileExplorerPlugin extends Plugin {
     return null;
   }
 
-  private diagnose() {
+  private diagnose(): void {
     const view = this.getView();
     const lines: string[] = [];
     lines.push(`status: ${this.patchStatus}`);
@@ -231,7 +224,9 @@ export default class TMFileExplorerPlugin extends Plugin {
           const c = (root as unknown as Record<string, FileTreeItem[]>)[childrenProp];
           lines.push(`root.${childrenProp} length: ${c?.length ?? "n/a"}`);
         }
-        lines.push(`vChildren keys: ${root.vChildren ? Object.keys(root.vChildren).join(", ") : "n/a"}`);
+        lines.push(
+          `vChildren keys: ${root.vChildren ? Object.keys(root.vChildren).join(", ") : "n/a"}`
+        );
       } else {
         lines.push("no root file item");
       }

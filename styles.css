@@ -1,0 +1,14 @@
+/*
+ * AutoWiki Obsidian Plugin Styles
+ *
+ * Feature-scoped styling convention:
+ * Whenever feature `<id>` is enabled, FeatureManager adds class
+ * `body.autowiki-feature-<id>`. Scope feature CSS under that class so
+ * toggling a feature off immediately removes its styles.
+ */
+
+.autowiki-feature-settings {
+  padding-left: 1.25rem;
+  margin-bottom: 0.75rem;
+  border-left: 2px solid var(--background-modifier-border);
+}
